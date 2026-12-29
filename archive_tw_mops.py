@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import ssl
 import sys
+import time
 import urllib.request
 
 TWSE_ANN = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L"
@@ -31,11 +32,19 @@ UA = "PharmaIntel-TW-Archive/1.0 (OpenData Biotech Research)"
 def get_json(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
     ctx = ssl.create_default_context()
-    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-        rows = json.loads(resp.read().decode("utf-8-sig"))
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise ValueError(f"來源清單未確認：{url}")
-        return rows
+    for wait in (5, 20, None):  # 官網偶爾逾時、斷線或回 5xx：等一下再試，共三次
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                raw = resp.read()
+            break
+        except OSError as ex:
+            if wait is None or getattr(ex, "code", 500) < 500:  # 4xx 重試也沒用
+                raise RuntimeError(f"抓取失敗：{url}（{ex}）") from ex
+            time.sleep(wait)
+    rows = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"來源清單未確認：{url}")
+    return rows
 
 
 def roc(d):
