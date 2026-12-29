@@ -1,8 +1,10 @@
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
 import archive_tw_mops as m
 
 
@@ -54,6 +56,26 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual(file.read_bytes(), bad)
             file.write_bytes(orig)
         self.assertEqual(len(json.loads(self.day.read_bytes())["announcements"]), 1)
+
+    def _get(self, *replies):
+        with patch.object(m.urllib.request, "urlopen", side_effect=replies) as op, patch.object(m.time, "sleep") as nap:
+            try:
+                return m.get_json("https://example.test/x"), op.call_count, nap.call_count
+            except (RuntimeError, ValueError) as ex:
+                return ex, op.call_count, nap.call_count
+
+    def test_retry_connection_trouble(self):
+        err = lambda code: urllib.error.HTTPError("u", code, "x", {}, None)
+        ok = lambda: io.BytesIO(b'[{"a": 1}]')
+        for bad in (err(525), TimeoutError("read"), urllib.error.URLError(ConnectionResetError(104, "reset"))):
+            self.assertEqual(self._get(bad, ok()), ([{"a": 1}], 2, 1))
+        self.assertEqual(self._get(err(525), err(502), ok()), ([{"a": 1}], 3, 2))
+        out = self._get(err(525), err(525), err(525))
+        self.assertIsInstance(out[0], RuntimeError)
+        self.assertIn("example.test", str(out[0]))  # 訊息要看得出是哪個網址
+        self.assertEqual(out[1:], (3, 2))
+        self.assertEqual(self._get(err(404))[1:], (1, 0))
+        self.assertEqual(self._get(io.BytesIO(b'{}'))[1:], (1, 0))  # 內容不對就停，不重試
 
     def test_missing_sources(self):
         co = [{"公司代號":"1234","產業別":"22"}]
